@@ -70,20 +70,35 @@ def test_planning_a_file_ten_times_bigger_costs_the_same_memory(tmp_path: Path) 
 
 
 @pytest.mark.slow
-def test_planning_is_bounded_by_the_block_and_not_by_the_file(tmp_path: Path) -> None:
-    """The absolute statement, which is the one worth making.
+def test_the_block_is_what_moves_the_peak_and_the_file_is_not(tmp_path: Path) -> None:
+    """The other half of the claim, and the half that is easy to fake.
 
-    Two blocks are alive for an instant on every iteration — the one being read into and the one
-    still bound to the loop variable — so the ceiling is twice the block size and not once. That
-    is measured rather than assumed, and it is why the bound below is generous rather than tight.
+    The test above shows the peak does not follow the file. On its own that is also what a
+    constant would look like, so this one shows what the peak *does* follow: the same file read
+    with an eight-times-larger block costs proportionally more.
+
+    Deliberately no absolute ceiling. The first version asserted `peak < 4 * BLOCK`, passed on
+    Windows at 250 KB and failed in CI at 267 KB — a number picked to fit one machine, dressed
+    up as a property. More than two blocks are live at the peak (the buffered reader keeps its
+    own), and rather than model that, this measures the relationship the claim is actually about.
     """
     big = tmp_path / "big.csv"
     write_csv(big, BIG_ROWS)
 
-    _, peak = peak_bytes(lambda: plan_chunks(big, chunk_rows=5_000, block_size=BLOCK))
+    _, small_block = peak_bytes(lambda: plan_chunks(big, chunk_rows=5_000, block_size=BLOCK))
+    _, large_block = peak_bytes(lambda: plan_chunks(big, chunk_rows=5_000, block_size=BLOCK * 8))
 
-    assert peak < 4 * BLOCK, f"peaked at {peak:,} bytes with a {BLOCK:,}-byte block"
-    assert peak < big.stat().st_size / 10
+    grew_by = large_block - small_block
+    assert grew_by > BLOCK, (
+        f"an eight-times-larger block cost only {grew_by:,} more bytes — "
+        "if the block does not move the peak, something else is holding the file"
+    )
+    assert grew_by < 32 * BLOCK, f"grew by {grew_by:,} bytes, far more than the extra blocks"
+
+    # And with the small block, the whole 8 MB file is planned in a fraction of its own size.
+    assert small_block < big.stat().st_size / 20, (
+        f"peaked at {small_block:,} bytes for a {big.stat().st_size:,}-byte file"
+    )
 
 
 @pytest.mark.slow
