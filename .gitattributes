@@ -1,0 +1,17 @@
+# Normalise line endings so a Windows checkout and a Linux CI runner produce the same blob.
+# Without this, files committed from Windows arrive at the build with CRLF and the smoke-test
+# script inside the workflow fails with a confusing "not found".
+* text=auto eol=lf
+
+*.py text eol=lf diff=python
+*.sql text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+
+# Resolved by uv, never by hand — keeping it out of diffs makes review of everything else
+# readable.
+uv.lock linguist-generated=true -diff
+
+*.png binary
+*.jpg binary
+*.pdf binary

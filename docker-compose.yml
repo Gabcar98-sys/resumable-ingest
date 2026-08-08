@@ -1,0 +1,86 @@
+# `docker compose up` is the whole setup: database, schema, API and two workers.
+# Nothing to install, no connection string to edit.
+#
+# Two workers rather than one, on purpose. One worker can look correct while quietly relying on
+# being alone; two make `FOR UPDATE SKIP LOCKED` do its job from the first second, and make the
+# demo — kill one mid-file, watch the other finish it — possible without editing this file.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ingest
+      POSTGRES_USER: ingest
+      POSTGRES_PASSWORD: ingest
+    ports:
+      # Exposed so psql or a GUI can watch the queue drain while the stack runs. Override when
+      # the host already has PostgreSQL on 5432 — otherwise connections silently reach that one
+      # instead and the errors make no sense:  POSTGRES_PORT=55432 docker compose up
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # PostgreSQL accepts TCP a moment before it will answer a query. Starting the migration
+      # in that gap fails it.
+      test: ["CMD-SHELL", "pg_isready -U ingest -d ingest"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # A one-shot container, not a startup step inside the API. With two workers and an API all
+  # booting at once, migrating on startup means three processes racing for the same CREATE
+  # TABLE; this makes the ordering explicit instead of leaving it to an advisory lock to
+  # rescue. See ADR-0005.
+  migrate:
+    build: .
+    command: ["migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      INGEST_DATABASE_URL: postgresql://ingest:ingest@db:5432/ingest
+      INGEST_LOG_JSON: "false"
+    restart: "no"
+
+  api:
+    build: .
+    command: ["api"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      INGEST_DATABASE_URL: postgresql://ingest:ingest@db:5432/ingest
+      INGEST_UPLOAD_DIR: /var/lib/ingest/uploads
+    volumes:
+      - uploads:/var/lib/ingest/uploads
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    build: .
+    command: ["worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      INGEST_DATABASE_URL: postgresql://ingest:ingest@db:5432/ingest
+      INGEST_UPLOAD_DIR: /var/lib/ingest/uploads
+    volumes:
+      # Read-only: a worker reads the file and writes rows to the database. Nothing it does
+      # should be able to change what was uploaded.
+      - uploads:/var/lib/ingest/uploads:ro
+    deploy:
+      replicas: 2
+    # Killing a worker is the demo, and a killed worker must come back the way it would in
+    # production — which is what makes the lease timeout observable rather than theoretical.
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:

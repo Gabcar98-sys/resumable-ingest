@@ -1,0 +1,96 @@
+[project]
+name = "resumable-ingest"
+version = "0.1.0"
+description = "Crash-safe bulk CSV ingestion: kill the worker mid-file and every row still lands exactly once."
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+authors = [{ name = "Gabriel Cardenas", email = "gabrielcardenas98@gmail.com" }]
+
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic-settings>=2.7",
+    "python-multipart>=0.0.20",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "httpx>=0.28",
+    "testcontainers[postgres]>=4.9",
+    "ruff>=0.9",
+    "mypy>=1.14",
+]
+
+[project.scripts]
+resumable-ingest = "resumable_ingest.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/resumable_ingest"]
+
+# ---------------------------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # import sorting
+    "N",        # pep8 naming
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "A",        # shadowed builtins
+    "C4",       # comprehensions
+    "DTZ",      # naive datetimes — this codebase is timestamptz all the way down
+    "T20",      # no stray print()
+    "SIM",      # simplify
+    "PTH",      # pathlib over os.path
+    "BLE",      # no bare `except Exception` without saying why
+    "S",        # bandit
+    "RUF",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["resumable_ingest", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert on the shape of things and read better with long literal rows. S101 is `assert`,
+# which is what a test is made of, and S603/S607 are subprocess calls — the kill test starts a
+# real worker process on purpose.
+"tests/*" = ["E501", "S101", "S603", "S607"]
+
+# ---------------------------------------------------------------------------------------------
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+# testcontainers ships no type information.
+module = ["testcontainers.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+# Every test that touches the database gets its own function-scoped loop; the pool is torn
+# down with it, so a leaked connection fails the test that leaked it rather than the next one.
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "slow: needs a large fixture file or a real process kill; still runs in CI",
+]
